@@ -217,6 +217,23 @@ S('buy vs auction');
   act(g6, 1, { type: 'auctionBid', amount: 100 });
   act(g6, 0, { type: 'auctionPass' });
   eq(owner(g6, 35), 1, 'poor player can still win at affordable bid');
+
+  // any solvent player (including non-turn bidder) can mortgage / sell houses during auction
+  const g7 = game2();
+  g7.props[1].owner = 0; g7.props[5].owner = 0; g7.props[11].owner = 0; // A has 3 Red
+  g7.props[10].owner = 1; g7.props[15].owner = 1; g7.props[20].owner = 1; // B has 3 Yellow
+  g7.props[10].houses = 1;
+  g7.players[1].cash = 50;
+  forceTurn(g7, 0);
+  g7.players[0].pos = 32;
+  settle(g7, 0);
+  act(g7, 0, { type: 'declineBuy' });
+  eq(g7.turnPhase, 'auction', 'in auction');
+  ok(act(g7, 1, { type: 'sellHouse', tile: 10 }).ok, 'non-turn bidder can sell house during auction');
+  ok(act(g7, 1, { type: 'mortgage', tile: 15 }).ok, 'non-turn bidder can mortgage during auction');
+  ok(act(g7, 1, { type: 'auctionBid', amount: 3000 }).ok, 'non-turn bidder can bid with raised cash');
+  eq(act(g7, 0, { type: 'buildHouse', tile: 1 }).ok, false, 'building blocked during auction even on active turn');
+  eq(act(g7, 1, { type: 'unmortgage', tile: 15 }).ok, false, 'unmortgaging blocked during auction');
 }
 
 /* ════════════════ 5. RENT ════════════════ */
@@ -420,7 +437,7 @@ S('mortgage & unmortgage');
 }
 
 /* ════════════════ 8. JAIL ════════════════ */
-S('jail: bail, escape 12, forced bail, credit exit, trapped corner');
+S('jail: bail, escape doubles, 3-turn free release, credit exit, trapped corner');
 {
   // landing on JAIL corner traps
   const g = game2();
@@ -437,31 +454,37 @@ S('jail: bail, escape 12, forced bail, credit exit, trapped corner');
   eq(g.players[0].inJail, false, 'freed');
   eq(g.turnPhase, 'preRoll', 'may roll after bail');
 
-  // escape by rolling 12 → move
+  // escape by rolling any doubles → move (no extra roll)
   const g2 = game2();
   g2.players[0].inJail = true; g2.players[0].pos = E.JAIL;
   g2.turn = 0; g2.turnPhase = 'jail';
-  act(g2, 0, { type: 'roll' }, [6, 6]);
-  eq(g2.players[0].inJail, false, 'roll 12 escapes');
-  eq(g2.players[0].pos, (E.JAIL + 12) % 36, 'moved by the escape roll');
-  // 12 = 6+6 is doubles but no extra roll in jail (locked rule)
+  act(g2, 0, { type: 'roll' }, [2, 2]);
+  eq(g2.players[0].inJail, false, 'any doubles escapes');
+  eq(g2.players[0].pos, (E.JAIL + 4) % 36, 'moved by the escape roll');
   eq(g2.players[0].doubles, 0, 'jail dice never grant extra roll');
   resolveBuy(g2, 0); // escape roll may land on a buyable tile
   eq(g2.turn, 1, 'turn ends after escape move');
   eq(g2.turnPhase, 'preRoll', 'phase moved on');
 
-  // failures + forced bail on 3rd
+  // 3 failed turns (1 roll per turn) → freed with no $500 charge
   const g3 = game2();
   g3.players[0].inJail = true; g3.players[0].pos = E.JAIL;
   g3.turn = 0; g3.turnPhase = 'jail';
   const c3 = cash(g3, 0);
   act(g3, 0, { type: 'roll' }, [1, 2]);
   eq(g3.players[0].jailAttempts, 1, 'attempt 1');
+  eq(g3.players[0].inJail, true, 'stays in jail after attempt 1');
+  eq(g3.turn, 1, 'turn ends after failed attempt 1');
+  forceTurn(g3, 0);
   act(g3, 0, { type: 'roll' }, [3, 4]);
   eq(g3.players[0].jailAttempts, 2, 'attempt 2');
+  eq(g3.players[0].inJail, true, 'stays in jail after attempt 2');
+  eq(g3.turn, 1, 'turn ends after failed attempt 2');
+  forceTurn(g3, 0);
   act(g3, 0, { type: 'roll' }, [2, 5]);
-  eq(cash(g3, 0), c3 - C.jail.bailFee, '3rd failure → forced $500 bail');
-  eq(g3.players[0].inJail, false, 'freed after forced bail');
+  eq(cash(g3, 0), c3, '3rd failure → freed with no $500 charge');
+  eq(g3.players[0].inJail, false, 'freed after 3rd failed turn');
+  eq(g3.players[0].jailAttempts, 0, 'jail attempts reset');
   eq(g3.turn, 1, 'turn ends without moving');
   eq(g3.players[0].pos, E.JAIL, 'stays on jail square until next turn');
 
@@ -654,22 +677,59 @@ S('duties, party house, resort');
   eq(g3.players[0].pos, 9, 'landed resort');
   eq(cash(g3, 0), c0 - 200, 'resort −200');
   eq(cash(g3, 1), C.startingCash + 200, 'B +200');
-  // resort with poor collector → debt with distribution
+  // resort with poor collector → debt with distribution, then settle
   const g4 = game2();
   g4.players[0].pos = (9 - 3 + 36) % 36;
   g4.players[0].cash = 50;
+  g4.props[1].owner = 0; // ENGLAND (mortgage 1250)
+  const b4 = cash(g4, 1);
   settle(g4, 0);
   eq(g4.debt && g4.debt.player, 0, 'resort debt for poor player');
   eq(g4.debt.amount, 200, 'resort debt = 1 other × 200');
   eq(g4.debt.distribute.length, 1, 'distribution targets other player');
-  // poor PAYER at party house pays down to zero, no bankruptcy
+  ok(act(g4, 0, { type: 'mortgage', tile: 1 }).ok, 'mortgage to settle resort debt');
+  eq(g4.debt, null, 'resort debt settled');
+  eq(cash(g4, 1), b4 + 200, 'other player received $200 (no NaN)');
+
+  // resort bankruptcy → bank pays $200 to other player
+  const g4b = game2();
+  g4b.players[0].pos = (9 - 3 + 36) % 36;
+  g4b.players[0].cash = 50;
+  const b4b = cash(g4b, 1);
+  settle(g4b, 0);
+  ok(act(g4b, 0, { type: 'declareBankruptcy' }).ok, 'resort bankruptcy ok');
+  eq(cash(g4b, 1), b4b + 200, 'bank pays $200 resort share on bankruptcy');
+
+  // poor PAYER at party house enters debt resolution (no shortfall waiver)
   const g5 = game2();
   g5.players[1].cash = 120;
+  g5.props[1].owner = 1; // ENGLAND (mortgage 1250)
   g5.players[0].pos = (18 - 3 + 36) % 36;
+  const c5 = cash(g5, 0);
   settle(g5, 0);
-  eq(cash(g5, 1), 0, 'poor payer reduced to 0 (waiver, no bankruptcy)');
-  eq(g5.players[0].cash, c0 + 120, 'collector received what existed');
-  ok(g5.players[1].bankrupt === false, 'payer NOT bankrupt from party house');
+  eq(g5.turnPhase, 'debt', 'poor payer enters debt resolution on party house');
+  eq(g5.debt && g5.debt.player, 1, 'debtor is payer');
+  eq(g5.debt.amount, 200, 'debt is full $200');
+  ok(act(g5, 1, { type: 'mortgage', tile: 1 }).ok, 'payer mortgages to settle party house debt');
+  eq(g5.debt, null, 'party house debt settled');
+  eq(cash(g5, 1), 120 + 1250 - 200, 'payer paid full $200 after mortgaging');
+  eq(cash(g5, 0), c5 + 200, 'collector received full $200');
+
+  // multi-payer debt queue on party house (3 players, 2 poor payers)
+  const g6 = game3();
+  g6.players[1].cash = 50;
+  g6.players[2].cash = 50;
+  g6.props[1].owner = 1;
+  g6.props[5].owner = 2;
+  g6.players[0].pos = (18 - 3 + 36) % 36;
+  const c6 = cash(g6, 0);
+  settle(g6, 0);
+  eq(g6.debt && g6.debt.player, 1, 'first poor payer in debt');
+  ok(act(g6, 1, { type: 'mortgage', tile: 1 }).ok, 'first payer settles');
+  eq(g6.debt && g6.debt.player, 2, 'second poor payer queued into debt');
+  ok(act(g6, 2, { type: 'mortgage', tile: 5 }).ok, 'second payer settles');
+  eq(g6.debt, null, 'all queued debts settled');
+  eq(cash(g6, 0), c6 + 400, 'collector received $200 from each player');
 }
 
 /* ════════════════ 11. PASSPORT ════════════════ */

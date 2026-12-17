@@ -47,6 +47,7 @@ function createGame(playerDefs) {
     auction: null,
     auctionQueue: [],
     debt: null,
+    debtQueue: [],
     offers: [],
     log: [],
     winner: null,
@@ -77,18 +78,26 @@ function cashDelta(g, evs, idx, delta, reason, byIdx) {
 }
 
 /** Multi-payer collection (party house / anniversary / per-site rents):
- *  payers with insufficient cash pay down to zero — remainder waived (spec §4). */
+ *  payers with insufficient cash route through debt resolution (spec §4). */
 function collectFromEach(g, evs, collector, per, reason) {
+  if (per <= 0) return 0;
   let total = 0;
+  const debts = [];
   g.players.forEach((p, i) => {
     if (i === collector || p.bankrupt) return;
-    const pay = Math.min(per, Math.max(0, p.cash));
-    if (pay > 0) {
-      cashDelta(g, evs, i, -pay, reason, collector);
-      total += pay;
+    if (p.cash >= per) {
+      cashDelta(g, evs, i, -per, reason, collector);
+      total += per;
+    } else {
+      debts.push({ player: i, amount: per, creditor: collector, distribute: [{ to: collector, amount: per }], after: 'endTurn' });
     }
   });
   if (total > 0) cashDelta(g, evs, collector, total, reason + ' (collected)', null);
+  if (debts.length > 0) {
+    const first = debts.shift();
+    g.debtQueue.push(...debts);
+    enterDebt(g, evs, first.player, first.amount, first.creditor, first.distribute, first.after);
+  }
   return total;
 }
 
@@ -110,7 +119,7 @@ function payOrDebt(g, evs, idx, amount, creditorIdx, reason, after, distribute) 
   if (p.cash >= amount) {
     cashDelta(g, evs, idx, -amount, reason, creditorIdx);
     if (creditorIdx >= 0) cashDelta(g, evs, creditorIdx, amount, reason + ' (received)', idx);
-    (distribute || []).forEach(({ to, am }) => cashDelta(g, evs, to, am, reason + ' (share)', idx));
+    (distribute || []).forEach(({ to, amount: shareAmt }) => cashDelta(g, evs, to, shareAmt, reason + ' (share)', idx));
     return false;
   }
   const dist = distribute || (creditorIdx >= 0 ? [{ to: creditorIdx, amount }] : []);
@@ -129,7 +138,18 @@ function settleDebt(g, evs) {
     p.inJail = false; p.jailAttempts = 0;
     logEv(g, evs, 'jail', `${p.name} paid the forced bail and is free (turn ends).`, d.player);
   }
-  endTurn(g, evs);
+  nextDebtOrResume(g, evs);
+}
+
+function nextDebtOrResume(g, evs) {
+  while (g.debtQueue.length) {
+    const next = g.debtQueue.shift();
+    if (!g.players[next.player].bankrupt) {
+      enterDebt(g, evs, next.player, next.amount, next.creditor, next.distribute, next.after);
+      return;
+    }
+  }
+  nextAuctionOrResume(g, evs);
 }
 
 function netWorth(g, idx) {
@@ -193,7 +213,7 @@ function sendToJail(g, evs, idx, reason) {
   const p = g.players[idx];
   p.pos = JAIL; p.inJail = true; p.jailAttempts = 0; p.doubles = 0;
   evs.push({ type: 'jail', player: idx, reason: reason || '' });
-  logEv(g, evs, 'jail', `${p.name} is IN JAIL${reason ? ' (' + reason + ')' : ''}. Bail ${fmt(C.jail.bailFee)}, roll 12, or credit-card exit ${fmt(C.jail.creditCardExitFee)}.`, idx);
+  logEv(g, evs, 'jail', `${p.name} is IN JAIL${reason ? ' (' + reason + ')' : ''}. Bail ${fmt(C.jail.bailFee)}, roll doubles, or credit-card exit ${fmt(C.jail.creditCardExitFee)}.`, idx);
 }
 
 /* ------------------------------- rent ------------------------------------ */
@@ -229,7 +249,7 @@ function resolveLanding(g, evs, idx) {
         const total = others * C.resort.payEach;
         if (total > 0) {
           logEv(g, evs, 'cash', `${p.name} pays ${fmt(C.resort.payEach)} to each other player at the RESORT (total ${fmt(total)}).`, activeSeats(g));
-          const shares = g.players.map((q, j) => ({ to: j, am: C.resort.payEach })).filter(x => x.to !== idx && !g.players[x.to].bankrupt);
+          const shares = g.players.map((q, j) => ({ to: j, amount: C.resort.payEach })).filter(x => x.to !== idx && !g.players[x.to].bankrupt);
           payOrDebt(g, evs, idx, total, -1, 'resort expenses', 'endTurn', shares);
         }
         return;
@@ -354,7 +374,7 @@ function applyCardEvent(g, evs, idx, ev) {
 /* ------------------------------ turn flow --------------------------------- */
 function endTurn(g, evs) {
   if (g.phase !== 'playing') return;
-  if (g.debt || g.auction || g.turnPhase === 'buy') return; // wait for resolution
+  if (g.debt || g.debtQueue.length || g.auction || g.turnPhase === 'buy') return; // wait for resolution
   const p = g.players[g.turn];
   const lastWasDouble = !!(g.dice && g.dice.d1 === g.dice.d2);
   if (lastWasDouble && !p.inJail && !p.bankrupt) {
@@ -386,9 +406,10 @@ function rollDice(g, evs, idx, d1, d2) {
   evs.push({ type: 'dice', player: idx, d1, d2, total, doubles });
 
   if (g.turnPhase === 'jail') {
-    if (total === C.jail.escapeRollTotal) {
+    const escaped = C.jail.escapeOnAnyDoubles ? doubles : total === C.jail.escapeRollTotal;
+    if (escaped) {
       p.inJail = false; p.jailAttempts = 0;
-      logEv(g, evs, 'jail', `${p.name} rolled ${total}. ESCAPED JAIL and moves!`, idx);
+      logEv(g, evs, 'jail', `${p.name} rolled doubles (${d1}+${d2}=${total}). ESCAPED JAIL and moves!`, idx);
       evs.push({ type: 'jailEscape', player: idx });
       advance(g, evs, idx, total);
       resolveLanding(g, evs, idx);
@@ -396,20 +417,28 @@ function rollDice(g, evs, idx, d1, d2) {
       endTurn(g, evs);
     } else {
       p.jailAttempts++;
-      logEv(g, evs, 'jail', `${p.name} rolled ${total}. Escape failed (attempt ${p.jailAttempts} of ${C.jail.maxAttempts}).`, idx);
+      logEv(g, evs, 'jail', `${p.name} rolled ${d1}+${d2}=${total}. Escape failed (attempt ${p.jailAttempts} of ${C.jail.maxAttempts}).`, idx);
       if (p.jailAttempts >= C.jail.maxAttempts) {
-        logEv(g, evs, 'jail', `3rd failed attempt: ${p.name} MUST pay ${fmt(C.jail.bailFee)} bail. Turn ends without moving.`, idx);
-        if (!payOrDebt(g, evs, idx, C.jail.bailFee, -1, 'forced jail bail', 'freeAndEndTurn')) {
-          // payOrDebt paid directly; free and end the turn
+        if (C.jail.forcedBailOnFinalFailure > 0) {
+          logEv(g, evs, 'jail', `3rd failed attempt: ${p.name} MUST pay ${fmt(C.jail.forcedBailOnFinalFailure)} bail. Turn ends without moving.`, idx);
+          if (!payOrDebt(g, evs, idx, C.jail.forcedBailOnFinalFailure, -1, 'forced jail bail', 'freeAndEndTurn')) {
+            p.inJail = false; p.jailAttempts = 0;
+            logEv(g, evs, 'jail', `${p.name} paid the forced bail and is free (turn ends).`, idx);
+            evs.push({ type: 'jailEscape', player: idx });
+            g.dice = null;
+            endTurn(g, evs);
+          }
+        } else {
           p.inJail = false; p.jailAttempts = 0;
-          logEv(g, evs, 'jail', `${p.name} paid the forced bail and is free (turn ends).`, idx);
+          logEv(g, evs, 'jail', `3rd failed attempt: ${p.name} is freed after ${C.jail.maxAttempts} turns with no bail fee (turn ends).`, idx);
           evs.push({ type: 'jailEscape', player: idx });
           g.dice = null;
           endTurn(g, evs);
         }
       } else {
-        g.turnPhase = 'jail'; // may still pay bail / credit-exit this turn
         evs.push({ type: 'jailStay', player: idx, attempts: p.jailAttempts });
+        g.dice = null;
+        endTurn(g, evs);
       }
     }
     return;
@@ -789,7 +818,7 @@ function declareBankruptcy(g, evs, idx) {
   checkWin(g, evs);
   if (g.phase === 'playing') {
     g.turnPhase = 'preRoll';
-    nextAuctionOrResume(g, evs);
+    nextDebtOrResume(g, evs);
   }
   return true;
 }
@@ -822,7 +851,9 @@ function applyAction(g, idx, action, dice) {
   if (!p) return fail('No such player.');
   const isTurn = idx === g.turn && !p.bankrupt;
   const inDebt = g.debt && g.debt.player === idx;
-  const managing = (isTurn && (!g.debt || g.debt.player === idx)) || inDebt;
+  const inAuction = g.turnPhase === 'auction' && !p.bankrupt;
+  const managing = (isTurn && !g.debt && g.turnPhase !== 'auction') || inDebt;
+  const raisingCash = managing || inAuction;
 
   switch (action.type) {
     case 'roll': {
@@ -853,9 +884,9 @@ function applyAction(g, idx, action, dice) {
     }
     case 'buildHouse': if (!managing) return fail('Not allowed now.'); if (!buildHouse(g, evs, idx, action.tile)) return fail('Build not allowed (even-build rule, full group, funds, or bank supply).'); debtRaiseCheck(g, evs); break;
     case 'buildHotel': if (!managing) return fail('Not allowed now.'); if (!buildHotel(g, evs, idx, action.tile)) return fail('Hotel not allowed (needs 3 houses, full group, funds, bank supply).'); debtRaiseCheck(g, evs); break;
-    case 'sellHouse': if (!managing) return fail('Not allowed now.'); if (!sellHouse(g, evs, idx, action.tile)) return fail('Sell not allowed (even-sell rule).'); debtRaiseCheck(g, evs); break;
-    case 'sellHotel': if (!managing) return fail('Not allowed now.'); if (!sellHotel(g, evs, idx, action.tile)) return fail('No hotel to sell (or bank is out of houses).'); debtRaiseCheck(g, evs); break;
-    case 'mortgage': if (!managing) return fail('Not allowed now.'); if (!mortgageTile(g, evs, idx, action.tile)) return fail('Mortgage not allowed (buildings must be sold first).'); debtRaiseCheck(g, evs); break;
+    case 'sellHouse': if (!raisingCash) return fail('Not allowed now.'); if (!sellHouse(g, evs, idx, action.tile)) return fail('Sell not allowed (even-sell rule).'); debtRaiseCheck(g, evs); break;
+    case 'sellHotel': if (!raisingCash) return fail('Not allowed now.'); if (!sellHotel(g, evs, idx, action.tile)) return fail('No hotel to sell (or bank is out of houses).'); debtRaiseCheck(g, evs); break;
+    case 'mortgage': if (!raisingCash) return fail('Not allowed now.'); if (!mortgageTile(g, evs, idx, action.tile)) return fail('Mortgage not allowed (buildings must be sold first).'); debtRaiseCheck(g, evs); break;
     case 'unmortgage': if (!managing) return fail('Not allowed now.'); if (!unmortgageTile(g, evs, idx, action.tile)) return fail('Unmortgage not allowed (needs value + 10%).'); debtRaiseCheck(g, evs); break;
     case 'redeemPassport': if (!managing) return fail('Not allowed now.'); if (!redeemPassport(g, evs, idx)) return fail('Cannot redeem passport (needs $5000).'); debtRaiseCheck(g, evs); break;
     case 'takeCreditCard': {
