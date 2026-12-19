@@ -10,7 +10,7 @@ This spec merges (a) the authentic Ekta rules/data recovered from research, and 
 ## 1. Research sources used to lock this spec
 
 1. **Physical board photographs (2 independent photos, one 1500×1500)** of the Ekta International Business board, read via vision model in quadrant crops: corner names, tile order, tile prices, and the complete printed UNO/CHANCE dice tables were transcribed and cross-checked between the two photos.
-2. **A faithful open-source implementation** of the same Ekta edition (36-tile world board, `STARTING_CASH 25000`, credit-card 6×2000, passport 6-round redemption, jail-escape total 12, monopoly-of-3 doubling), whose tile list was verified tile-by-tile against the photographs (13/13 exactly-legible tile prices match; full 36-tile sequence matches in both traversal directions).
+2. **A faithful open-source implementation** of the same Ekta edition (36-tile world board, credit-card 6×2000, passport 6-round redemption, monopoly-of-3 doubling), whose tile list was verified tile-by-tile against the photographs (13/13 exactly-legible tile prices match; full 36-tile sequence matches in both traversal directions).
 3. **boardgames.in** editorial pages for *EKTA International Business* and generic Indian *Business* (Ratna's / Toysbox / Chanak): confirms corners Start / Party House / Resort / Jail, UNO squares replacing Community Chest, Chance+UNO resolved from lists printed in the centre of the board (no card decks), 26 property cards, 4 passports, 4 credit cards, 24 houses, doubles-then-jail as a common Indian rule, Toysbox "pay each at Club / collect each at Rest House" analogue, and the recommendation that anything the Indian rulesheet omits falls back to official Monopoly rules.
 4. BoardGameGeek entry #99304 (Ekta, 2009, 2–6 players) for publication facts.
 
@@ -23,8 +23,8 @@ Unreadable or undocumented items were resolved by the normalizations in Section 
 | Item | Value |
 |---|---|
 | Currency symbol | `$` (dollar notes; the theme is international trade) |
-| Starting cash | **$25,000** per player |
-| Starting note breakdown | 2 × $5,000, 6 × $2,000, 5 × $1,000, 5 × $500 (≈ $25,000; the engine tracks a single integer balance, breakdown is only cosmetic) |
+| Starting cash | **$30,000** per player |
+| Starting note breakdown | 2 × $5,000, 6 × $2,000, 5 × $1,000, 6 × $500 (= $30,000; the engine tracks a single integer balance, breakdown is only cosmetic) |
 | Bank supply | unlimited cash, **32 houses, 12 hotels** (Section 8) |
 | Pass-START salary | **$1,500** — collected on *passing or landing* on START |
 | Credit facility | one **$10,000 credit card loan** per player per game (Section 10) |
@@ -157,7 +157,7 @@ While in jail a player still **collects rent, builds, mortgages, trades and vote
 **Ways out** (player's choice each jail turn, before rolling):
 1. **Pay bail $500** to the bank → free; then roll and move normally this turn.
 2. **Use the credit-card facility $3,000** → free; roll and move normally this turn (needs the credit card to still be unused).
-3. **Roll for escape:** if the roll totals **exactly 12**, the player walks free **and moves** by that roll (salary if it passes START). Otherwise the attempt is recorded.
+3. **Roll for escape:** rolling **any doubles** frees the player, who **moves** by that roll (salary if it passes START, no extra roll). Otherwise the attempt is recorded.
 4. After the **3rd failed escape attempt** the player **must** pay the $500 bail (forced; if they cannot pay it enters debt resolution and they stay in jail until it is settled) and their turn ends **without moving**.
 5. There is no turn limit beyond the 3 attempts; a player may stay in jail indefinitely by not paying bail (rolling each of their turns), but the forced-bail rule on the 3rd failure means escape-or-pay within 3 rounds.
 6. A **Get-Out-of-Jail free card does not exist** in the Ekta edition (no card decks) — this mechanic is intentionally absent.
@@ -176,6 +176,7 @@ When the landing player declines (or cannot afford) the purchase, the property g
 - Highest bidder pays immediately and takes the title; if **no one bids**, the property stays unowned.
 - Turn resumes (rent resolution is skipped; the landing player's turn continues to end normally).
 - Properties returned to the bank by **bankruptcy-to-bank** are also auctioned (immediately, before play continues).
+- During an auction, any solvent player may raise cash by selling buildings and mortgaging properties; building and unmortgaging are locked until the auction ends.
 
 ### 7.3 Rent
 Rent is charged when a player lands on an owned, **unmortgaged** property owned by someone else:
@@ -263,10 +264,10 @@ The Ekta print booklet is not online; boardgames.in explicitly recommends offici
 5. **Trading** — properties trade **unimproved only** (buildings sold first), trades are atomic and validated server-side; accepted tie-breaker from Monopoly to keep the mandated trade modal sound.
 6. **Unmortgage fee** — mortgage value **+ 10% interest** (Monopoly standard; Ekta card text unreadable).
 7. **Landing on JAIL corner = jailed** — authentic Ekta rule (quoted in the implementation source from the Ekta rulebook: "A player goes to jail when your pawn arrives on it by throwing dice"). *Not* the Monopoly visiting rule.
-8. **Jail escape total = exactly 12 on 2d6** (≈ 2.8% per attempt) — from the Ekta-faithful implementation quoting the booklet; 3 attempts max, forced $500 bail after the 3rd failure.
+8. **Jail escape = any doubles on 2d6** (Monopoly standard, replacing the Ekta 12-only rule) — 3 attempts max, forced $500 bail after the 3rd failure.
 9. **UNO #7 (collect $100/site) counts as rent** — suspended while passportless. All other UNO/CHANCE effects work regardless of passport.
 10. **Normalized deed numbers** — the implementation source contained 8 internal inconsistencies (e.g. SWITZERLAND mortgage 3,300; ITALY house cost 2,000 with price 3,500). Locked normalization, matching the readable physical cards (FRANCE/IRAN mortgage $1,250 = price/2): **mortgage = price/2 exactly; cost of house = cost of hotel = price**; all affected values listed in `boardData.json → meta.normalizations`.
-11. **Starting cash $25,000** — from the Ekta-faithful implementation; boardgames.in's generic "15,000 house rule" refers to rupee editions, not this dollar edition.
+11. **Starting cash $30,000** — set to 26.5% of this board's $112,500 total property value (≈ $29,800, rounded to $30,000); a balance normalization, not an official Monopoly rule (classic Monopoly starts at a fixed $1,500).
 12. **Auction decline by player who cannot afford** — auto-auction (no forced sale).
 13. **Infinite bank cash**; the bank never goes bankrupt.
 

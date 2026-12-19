@@ -193,7 +193,7 @@ function sendToJail(g, evs, idx, reason) {
   const p = g.players[idx];
   p.pos = JAIL; p.inJail = true; p.jailAttempts = 0; p.doubles = 0;
   evs.push({ type: 'jail', player: idx, reason: reason || '' });
-  logEv(g, evs, 'jail', `${p.name} is IN JAIL${reason ? ' (' + reason + ')' : ''}. Bail ${fmt(C.jail.bailFee)}, roll 12, or credit-card exit ${fmt(C.jail.creditCardExitFee)}.`, idx);
+  logEv(g, evs, 'jail', `${p.name} is IN JAIL${reason ? ' (' + reason + ')' : ''}. Bail ${fmt(C.jail.bailFee)}, roll doubles, or credit-card exit ${fmt(C.jail.creditCardExitFee)}.`, idx);
 }
 
 /* ------------------------------- rent ------------------------------------ */
@@ -386,9 +386,10 @@ function rollDice(g, evs, idx, d1, d2) {
   evs.push({ type: 'dice', player: idx, d1, d2, total, doubles });
 
   if (g.turnPhase === 'jail') {
-    if (total === C.jail.escapeRollTotal) {
+    const escaped = C.jail.escapeOnAnyDoubles ? doubles : total === C.jail.escapeRollTotal;
+    if (escaped) {
       p.inJail = false; p.jailAttempts = 0;
-      logEv(g, evs, 'jail', `${p.name} rolled ${total}. ESCAPED JAIL and moves!`, idx);
+      logEv(g, evs, 'jail', `${p.name} rolled doubles (${d1}+${d2}=${total}). ESCAPED JAIL and moves!`, idx);
       evs.push({ type: 'jailEscape', player: idx });
       advance(g, evs, idx, total);
       resolveLanding(g, evs, idx);
@@ -822,7 +823,9 @@ function applyAction(g, idx, action, dice) {
   if (!p) return fail('No such player.');
   const isTurn = idx === g.turn && !p.bankrupt;
   const inDebt = g.debt && g.debt.player === idx;
-  const managing = (isTurn && (!g.debt || g.debt.player === idx)) || inDebt;
+  const inAuction = g.turnPhase === 'auction' && !p.bankrupt;
+  const managing = (isTurn && !g.debt && g.turnPhase !== 'auction') || inDebt;
+  const raisingCash = managing || inAuction;
 
   switch (action.type) {
     case 'roll': {
@@ -853,9 +856,9 @@ function applyAction(g, idx, action, dice) {
     }
     case 'buildHouse': if (!managing) return fail('Not allowed now.'); if (!buildHouse(g, evs, idx, action.tile)) return fail('Build not allowed (even-build rule, full group, funds, or bank supply).'); debtRaiseCheck(g, evs); break;
     case 'buildHotel': if (!managing) return fail('Not allowed now.'); if (!buildHotel(g, evs, idx, action.tile)) return fail('Hotel not allowed (needs 3 houses, full group, funds, bank supply).'); debtRaiseCheck(g, evs); break;
-    case 'sellHouse': if (!managing) return fail('Not allowed now.'); if (!sellHouse(g, evs, idx, action.tile)) return fail('Sell not allowed (even-sell rule).'); debtRaiseCheck(g, evs); break;
-    case 'sellHotel': if (!managing) return fail('Not allowed now.'); if (!sellHotel(g, evs, idx, action.tile)) return fail('No hotel to sell (or bank is out of houses).'); debtRaiseCheck(g, evs); break;
-    case 'mortgage': if (!managing) return fail('Not allowed now.'); if (!mortgageTile(g, evs, idx, action.tile)) return fail('Mortgage not allowed (buildings must be sold first).'); debtRaiseCheck(g, evs); break;
+    case 'sellHouse': if (!raisingCash) return fail('Not allowed now.'); if (!sellHouse(g, evs, idx, action.tile)) return fail('Sell not allowed (even-sell rule).'); debtRaiseCheck(g, evs); break;
+    case 'sellHotel': if (!raisingCash) return fail('Not allowed now.'); if (!sellHotel(g, evs, idx, action.tile)) return fail('No hotel to sell (or bank is out of houses).'); debtRaiseCheck(g, evs); break;
+    case 'mortgage': if (!raisingCash) return fail('Not allowed now.'); if (!mortgageTile(g, evs, idx, action.tile)) return fail('Mortgage not allowed (buildings must be sold first).'); debtRaiseCheck(g, evs); break;
     case 'unmortgage': if (!managing) return fail('Not allowed now.'); if (!unmortgageTile(g, evs, idx, action.tile)) return fail('Unmortgage not allowed (needs value + 10%).'); debtRaiseCheck(g, evs); break;
     case 'redeemPassport': if (!managing) return fail('Not allowed now.'); if (!redeemPassport(g, evs, idx)) return fail('Cannot redeem passport (needs $5000).'); debtRaiseCheck(g, evs); break;
     case 'takeCreditCard': {
